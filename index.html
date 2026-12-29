@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='14' width='52' height='36' rx='5' fill='%23efe4d3' stroke='%239f8564' stroke-width='2'/%3E%3Cpath d='M8 16 L32 35 L56 16' fill='none' stroke='%239f8564' stroke-width='2' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='34' r='7' fill='%239f4338'/%3E%3C/svg%3E" />
+  <title>一封来信 — 信封拆阅交互</title>
+  <meta name="description" content="三层结构信封与三折叠信纸的中文交互网页：点击信封上盖拆开，点击信纸抽出并向上下两侧展开展示，再次点击折回并放回信封。" />
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      /* 页面桌面与纸张色调 */
+      --desk-top: hsl(38, 36%, 94%);
+      --desk-bottom: hsl(34, 24%, 86%);
+      --desk-ink: hsl(28, 22%, 26%);
+      --desk-muted: hsl(30, 14%, 46%);
+
+      --env-cream: #f4ece0;
+      --env-cream-mid: #ece1d0;
+      --env-cream-deep: #dfd1bc;
+      --env-liner: #e2d5c1;
+      --env-liner-shadow: #cfbfa7;
+      --env-edge: rgba(122, 97, 68, 0.22);
+      --seal-red: #9f4338;
+      --seal-red-dark: #7d3128;
+      --seal-red-light: #bc5a4e;
+
+      --paper-white: #ffffff;
+      --paper-warm: #fcfbf8;
+      --paper-edge: rgba(110, 96, 78, 0.14);
+
+      /* 响应式信封与信纸尺寸（兼容桌面与手机竖屏） */
+      --env-w: min(420px, 88vw, 56vh);
+      --env-h: calc(var(--env-w) * 0.65);
+      --flap-h: calc(var(--env-h) * 0.60);
+      --letter-w: calc(var(--env-w) * 0.87);
+      --panel-h: calc(var(--letter-w) * 0.45);
+
+      /* 信纸图片占位变量（后续通过 JS 的 LETTER_CONFIG.imageSrc 注入） */
+      --letter-img: none;
+
+      /* 动效曲线：模拟棉纸折页顺滑柔和的起落阻尼 */
+      --ease-flap: cubic-bezier(0.32, 0.08, 0.24, 1);
+      --ease-paper: cubic-bezier(0.22, 0.78, 0.26, 1);
+      --ease-fold: cubic-bezier(0.34, 0.06, 0.22, 1);
+    }
+
+    html, body {
+      width: 100%;
+      min-height: 100%;
+    }
+
+    body {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100svh;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse 90% 70% at 22% 14%, rgba(255, 253, 248, 0.88), transparent 62%),
+        radial-gradient(ellipse 80% 60% at 82% 88%, rgba(206, 186, 158, 0.38), transparent 65%),
+        linear-gradient(155deg, var(--desk-top) 0%, var(--desk-bottom) 100%);
+      color: var(--desk-ink);
+      font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* 细腻亚麻桌面纹理（纯本地 SVG，无外链） */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.28;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.22'/%3E%3C/svg%3E");
+    }
+
+    /* 顶部极简标题 */
+    .page-header {
+      position: fixed;
+      top: clamp(20px, 4.5vh, 42px);
+      left: 0;
+      right: 0;
+      text-align: center;
+      pointer-events: none;
+      z-index: 60;
+      transition: opacity 0.45s ease;
+    }
+
+    .page-header h1 {
+      font-family: "Songti SC", "STSong", "Noto Serif SC", "PMingLiU", Georgia, serif;
+      font-size: clamp(18px, 2.2vw, 22px);
+      font-weight: 500;
+      letter-spacing: 0.28em;
+      text-indent: 0.28em;
+      color: var(--desk-ink);
+      opacity: 0.86;
+    }
+
+    .scene.is-letter-focus .page-header {
+      opacity: 0.32;
+    }
+
+    /* 舞台容器 */
+    .scene {
+      position: relative;
+      width: 100%;
+      min-height: 100svh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 64px 16px 76px;
+    }
+
+    /* 信纸置顶展开时的柔和景深遮罩（置于信封图层 40 之上、展开信纸 50 之下） */
+    .focus-scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 45;
+      background: radial-gradient(circle at 50% 48%, rgba(246, 241, 232, 0.44), rgba(186, 170, 148, 0.42));
+      backdrop-filter: blur(2.5px);
+      -webkit-backdrop-filter: blur(2.5px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.55s ease;
+    }
+
+    .scene.is-letter-focus .focus-scrim {
+      opacity: 1;
+    }
+
+    /* =======================================================
+       信封主舞台：刻意不加 transform / preserve-3d / filter / opacity，
+       保证底层(10)、信纸(20/50)、口袋层(30)、上盖层(40/5) 与
+       景深遮罩(45) 在所有浏览器下严格按 z-index 叠放
+       ======================================================= */
+    .envelope-stage {
+      position: relative;
+      width: var(--env-w);
+      height: var(--env-h);
+      margin-top: calc(var(--env-h) * 0.14);
+    }
+
+    /* 信封三个图层 + 阴影在阅读信纸时作为一个整体轻微后退 */
+    .env-layer-move {
+      transform: translateY(0) scale(1);
+      transition: transform 0.65s var(--ease-paper), opacity 0.65s ease;
+    }
+
+    .scene.is-letter-focus .env-layer-move {
+      transform: translateY(clamp(28px, 6vh, 64px)) scale(0.94);
+    }
+
+    /* 信封主体接触阴影 */
+    .env-shadow {
+      position: absolute;
+      inset: 6px 4px -10px 4px;
+      border-radius: 10px;
+      background: radial-gradient(ellipse at 50% 82%, rgba(74, 56, 36, 0.24), rgba(74, 56, 36, 0.08) 60%, transparent 78%);
+      filter: blur(12px);
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    .scene.is-letter-focus .env-shadow {
+      opacity: 0.65;
+    }
+
+    /* ---------- 图层 1：信封底层 (z-index: 10) ---------- */
+    .env-back {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      border-radius: 6px;
+      transform-origin: center center;
+      background:
+        linear-gradient(180deg, #dfd2be 0%, #eae0d0 32%, #efe6d7 100%);
+      border: 1px solid var(--env-edge);
+      box-shadow:
+        inset 0 8px 18px rgba(102, 79, 51, 0.11),
+        0 10px 26px rgba(72, 54, 34, 0.14);
+      overflow: hidden;
+    }
+
+    /* 底层内衬细腻纸纹 */
+    .env-back::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      opacity: 0.35;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)' opacity='0.18'/%3E%3C/svg%3E");
+    }
+
+    /* 底层上沿暗影，体现信封开口深度 */
+    .env-back::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 44%;
+      background: linear-gradient(180deg, rgba(104, 80, 52, 0.16) 0%, rgba(104, 80, 52, 0.04) 48%, transparent 100%);
+    }
+
+    /* ---------- 图层 2：三折信纸 (信封内 z-index: 20，展开时 z-index: 50) ---------- */
+    .letter-slot {
+      position: absolute;
+      left: 50%;
+      /* 锚定在信封垂直中心 */
+      top: 50%;
+      width: var(--letter-w);
+      height: var(--panel-h);
+      z-index: 20;
+      /* 初始闭合态：折好并沉在口袋层与底层之间，底边距信封底 4%，完全藏在口袋与上盖后 */
+      transform: translate(-50%, calc(0.46 * var(--env-h) - 100%)) scale(1);
+      perspective: 1600px;
+      pointer-events: none;
+      transition: transform 0.56s var(--ease-paper);
+    }
+
+    .letter-slot.is-top {
+      z-index: 50;
+    }
+
+    .letter-slot.is-peeking {
+      /* 掀开上盖后，信纸上沿探出信封口约 48px，位于底层和口袋层之间 */
+      transform: translate(-50%, calc(-0.5 * var(--env-h) - 48px)) scale(1);
+      pointer-events: auto;
+    }
+
+    .letter-slot.is-pulled {
+      /* 抽出阶段：保持折起状态直向上滑出，底边高出信封口 24px，不穿模 */
+      transform: translate(-50%, calc(-0.5 * var(--env-h) - 100% - 24px)) scale(1);
+      pointer-events: none;
+    }
+
+    .letter-slot.is-presented {
+      /* 展开阶段：提升到最上层，回到视口视觉中心并按屏幕高度自适应缩放 */
+      transform: translate(-50%, calc(-50% - var(--env-h) * 0.07 + var(--present-dy, 0px))) scale(var(--fit-scale, 1.02));
+      pointer-events: auto;
+    }
+
+    /* 悬浮微反馈：仅在静止可点击状态触发，避免与动画冲突 */
+    .letter-slot.is-peeking .letter-packet {
+      cursor: pointer;
+    }
+
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .letter-slot.is-peeking:hover {
+      transform: translate(-50%, calc(-0.5 * var(--env-h) - 62px)) scale(1);
+    }
+
+    .letter-slot.is-presented .letter-packet {
+      cursor: pointer;
+    }
+
+    .letter-packet {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+      outline: none;
+    }
+
+    .letter-packet:focus-visible {
+      outline: 2px solid var(--seal-red);
+      outline-offset: 6px;
+      border-radius: 3px;
+    }
+
+    /* 三折信纸的阴影投影：折起时紧凑，展开时轻盈浮起 */
+    .packet-shadow {
+      position: absolute;
+      left: 2%;
+      right: 2%;
+      top: 4%;
+      bottom: -4%;
+      z-index: -1;
+      border-radius: 4px;
+      background: rgba(58, 46, 32, 0.22);
+      filter: blur(10px);
+      opacity: 0.42;
+      transition: top 0.62s var(--ease-fold), bottom 0.62s var(--ease-fold), filter 0.62s ease, opacity 0.5s ease;
+      pointer-events: none;
+    }
+
+    .letter-slot.is-presented .packet-shadow {
+      top: -98%;
+      bottom: -102%;
+      filter: blur(22px);
+      opacity: 0.28;
+    }
+
+    /* 三块等高折页（中间锚定，上下两页向两侧展开） */
+    .panel {
+      position: absolute;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+    }
+
+    .panel-mid {
+      top: 0;
+      z-index: 2;
+      transform: translateZ(0px);
+    }
+
+    .panel-top {
+      bottom: 100%;
+      z-index: 4;
+      transform-origin: center bottom;
+      /* 折起时向前扣合在最外侧，露出干净的白纸背面 */
+      transform: rotateX(-179.5deg) translateZ(-1.6px);
+      transition: transform 0.66s var(--ease-fold) 0.1s;
+    }
+
+    .panel-bottom {
+      top: 100%;
+      z-index: 3;
+      transform-origin: center top;
+      /* 折起时向上折在中间层前方 */
+      transform: rotateX(179.2deg) translateZ(-0.8px);
+      transition: transform 0.66s var(--ease-fold) 0s;
+    }
+
+    /* 展开状态：上页向上平展、下页向下平展 */
+    .letter-packet.is-unfolded .panel-top {
+      transform: rotateX(0deg) translateZ(0px);
+      transition: transform 0.68s var(--ease-fold) 0.04s;
+    }
+
+    .letter-packet.is-unfolded .panel-bottom {
+      transform: rotateX(0deg) translateZ(0px);
+      transition: transform 0.68s var(--ease-fold) 0.14s;
+    }
+
+    /* 每块折页的正反两面 */
+    .face {
+      position: absolute;
+      inset: 0;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      background-color: var(--paper-white);
+      overflow: hidden;
+    }
+
+    /* 正面：完整信纸图片的无缝三分切片，目前为纯白纸张质感 */
+    .face-front {
+      background-image:
+        var(--letter-img),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='w'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23w)' opacity='0.06'/%3E%3C/svg%3E"),
+        linear-gradient(180deg, #ffffff 0%, #fcfbf8 100%);
+      background-repeat: no-repeat, repeat, no-repeat;
+      background-size: 100% 300%, 160px 160px, 100% 100%;
+    }
+
+    .has-letter-image .face-front {
+      background-image: var(--letter-img);
+      background-size: 100% 300%;
+      background-repeat: no-repeat;
+    }
+
+    .panel-top .face-front {
+      background-position: 0% 0%, 0 0, 0 0;
+      border-radius: 3px 3px 0 0;
+      box-shadow:
+        inset 1px 0 0 var(--paper-edge),
+        inset -1px 0 0 var(--paper-edge),
+        inset 0 1px 0 var(--paper-edge);
+    }
+
+    .panel-mid .face-front {
+      background-position: 0% 50%, 0 0, 0 0;
+      box-shadow:
+        inset 1px 0 0 var(--paper-edge),
+        inset -1px 0 0 var(--paper-edge);
+    }
+
+    .panel-bottom .face-front {
+      background-position: 0% 100%, 0 0, 0 0;
+      border-radius: 0 0 3px 3px;
+      box-shadow:
+        inset 1px 0 0 var(--paper-edge),
+        inset -1px 0 0 var(--paper-edge),
+        inset 0 -1px 0 var(--paper-edge);
+    }
+
+    /* 背面：折起状态看到的白纸外表面 */
+    .face-back {
+      transform: rotateX(180deg);
+      background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='b'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23b)' opacity='0.06'/%3E%3C/svg%3E"),
+        linear-gradient(180deg, #ffffff 0%, #f6f3ee 100%);
+      border-radius: 2px;
+      box-shadow: inset 0 0 0 1px rgba(120, 102, 80, 0.16);
+    }
+
+    /* 上下折叠处的细腻折痕阴影与高光 */
+    .panel-top .face-front::after,
+    .panel-bottom .face-front::after,
+    .panel-mid .face-front::before,
+    .panel-mid .face-front::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      pointer-events: none;
+      transition: opacity 0.65s ease;
+    }
+
+    /* 上折痕 */
+    .panel-top .face-front::after {
+      bottom: 0;
+      height: 18px;
+      background: linear-gradient(180deg, transparent 0%, rgba(84, 68, 48, 0.085) 100%);
+      opacity: 0.9;
+    }
+
+    .panel-mid .face-front::before {
+      top: 0;
+      height: 16px;
+      background: linear-gradient(180deg, rgba(84, 68, 48, 0.075) 0%, transparent 100%);
+      opacity: 0.9;
+    }
+
+    /* 下折痕 */
+    .panel-mid .face-front::after {
+      bottom: 0;
+      height: 16px;
+      background: linear-gradient(180deg, transparent 0%, rgba(84, 68, 48, 0.075) 100%);
+      opacity: 0.9;
+    }
+
+    .panel-bottom .face-front::after {
+      top: 0;
+      height: 18px;
+      background: linear-gradient(180deg, rgba(84, 68, 48, 0.085) 0%, transparent 100%);
+      opacity: 0.9;
+    }
+
+    /* 展开后折痕变柔和但仍保留纸张折过的一丝肌理 */
+    .letter-packet.is-unfolded .panel-top .face-front::after,
+    .letter-packet.is-unfolded .panel-bottom .face-front::after,
+    .letter-packet.is-unfolded .panel-mid .face-front::before,
+    .letter-packet.is-unfolded .panel-mid .face-front::after {
+      opacity: 0.34;
+    }
+
+    /* 折叠外表面的微弱边缘高光（让刚打开信封时的白纸一眼就能分辨出折边） */
+    .panel-top .face-back::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, transparent 12%, transparent 82%, rgba(92, 74, 52, 0.07) 100%);
+      pointer-events: none;
+    }
+
+    /* ---------- 图层 3：信封口袋层 (z-index: 30) ---------- */
+    .env-pocket {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      border-radius: 6px;
+      transform-origin: center center;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .env-pocket svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ---------- 图层 4：信封上盖层 (闭合 z-index: 40，打开翻至背面 z-index: 5) ---------- */
+    .env-flap-wrap {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: var(--flap-h);
+      z-index: 40;
+      transform-origin: center calc(var(--env-h) * 0.5);
+      perspective: 1400px;
+      pointer-events: none;
+    }
+
+    .env-flap-wrap.is-behind {
+      z-index: 5;
+    }
+
+    .env-flap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform-origin: center top;
+      transform-style: preserve-3d;
+      transform: rotateX(0deg);
+      transition: transform 0.72s var(--ease-flap);
+      will-change: transform;
+      pointer-events: none;
+      outline: none;
+    }
+
+    .env-flap.is-open {
+      transform: rotateX(180deg);
+    }
+
+    .env-flap:focus-visible .flap-face svg {
+      filter: drop-shadow(0 0 6px rgba(159, 67, 56, 0.55));
+    }
+
+    /* 仅在非动画态、且与当前开合类严格匹配时触发悬浮微倾，避免覆盖 .is-open 导致动画跳变 */
+    .envelope-stage[data-state="closed"]:not(.is-animating) .env-flap:not(.is-open):hover {
+      transform: rotateX(12deg);
+    }
+
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .env-flap.is-open:hover {
+      transform: rotateX(168deg);
+    }
+
+    .flap-face {
+      position: absolute;
+      inset: 0;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      pointer-events: none;
+    }
+
+    .flap-face svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 上盖外表面阴影（闭合态：顶点朝下，底边贴信封顶线） */
+    .flap-outer {
+      filter: drop-shadow(0 4px 7px rgba(84, 62, 38, 0.17));
+    }
+
+    /* 上盖内表面（翻开态：因绕中心 X 轴翻 180° 后再随父级绕顶边翻 180°，
+       屏幕方向恢复正立，故三角形顶点在 y=0 朝向页面上方、底边在 y=100% 贴合信封顶线） */
+    .flap-inner {
+      transform: rotateX(180deg);
+      filter: drop-shadow(0 -2px 6px rgba(84, 62, 38, 0.12));
+    }
+
+    /* 精准三角形点击热区（避免透明矩形边角误触） */
+    .flap-outer-triangle,
+    .flap-inner-triangle {
+      position: absolute;
+      inset: 0;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    .flap-outer-triangle {
+      clip-path: polygon(0 0, 100% 0, 50% 100%);
+    }
+
+    .flap-inner-triangle {
+      clip-path: polygon(50% 0, 100% 100%, 0 100%);
+    }
+
+    /* 火漆印章（闭合态在下方顶点，翻开态在上方顶点） */
+    .wax-seal {
+      position: absolute;
+      left: 50%;
+      top: 88%;
+      width: clamp(44px, calc(var(--env-w) * 0.125), 54px);
+      height: clamp(44px, calc(var(--env-w) * 0.125), 54px);
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      cursor: pointer;
+      filter: drop-shadow(0 4px 6px rgba(68, 28, 22, 0.34));
+      transition: transform 0.32s var(--ease-paper);
+    }
+
+    .wax-seal-open {
+      top: 12%;
+    }
+
+    .envelope-stage[data-state="closed"]:not(.is-animating) .env-flap:not(.is-open):hover .wax-seal,
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .env-flap.is-open:hover .wax-seal-open {
+      transform: translate(-50%, -50%) scale(1.04);
+    }
+
+    /* =======================================================
+       隐晦交互波纹圆圈提示（无文字，随当前可交互点位柔和呼吸）
+       ======================================================= */
+    .ripple-cue {
+      position: absolute;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.4s ease;
+    }
+
+    .ripple-cue::before,
+    .ripple-cue::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1.2px solid rgba(159, 67, 56, 0.56);
+      opacity: 0;
+      transform: scale(0.72);
+    }
+
+    /* 外圈与内圈双波纹交替缓散 */
+    .ripple-cue::before {
+      animation: cuePulse 3s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+    }
+
+    .ripple-cue::after {
+      animation: cuePulse 3s cubic-bezier(0.22, 0.61, 0.36, 1) 1.5s infinite;
+    }
+
+    @keyframes cuePulse {
+      0% {
+        opacity: 0;
+        transform: scale(0.78);
+      }
+      20% {
+        opacity: 0.52;
+      }
+      100% {
+        opacity: 0;
+        transform: scale(1.78);
+      }
+    }
+
+    /* 1. 闭合态：火漆印章外围的柔和波纹 */
+    .ripple-seal-closed {
+      left: 50%;
+      top: 88%;
+      width: clamp(50px, calc(var(--env-w) * 0.145), 62px);
+      height: clamp(50px, calc(var(--env-w) * 0.145), 62px);
+    }
+
+    .envelope-stage[data-state="closed"]:not(.is-animating) .ripple-seal-closed {
+      opacity: 0.85;
+    }
+
+    .envelope-stage[data-state="closed"]:not(.is-animating) .env-flap:hover .ripple-seal-closed {
+      opacity: 0.18;
+    }
+
+    /* 2. 翻开态：上方火漆印章的次要轻波纹（更淡、相位错开） */
+    .ripple-seal-open {
+      left: 50%;
+      top: 12%;
+      width: clamp(48px, calc(var(--env-w) * 0.138), 58px);
+      height: clamp(48px, calc(var(--env-w) * 0.138), 58px);
+    }
+
+    .ripple-seal-open::before,
+    .ripple-seal-open::after {
+      border-color: rgba(159, 67, 56, 0.42);
+    }
+
+    .ripple-seal-open::before {
+      animation-delay: 0.9s;
+    }
+
+    .ripple-seal-open::after {
+      animation-delay: 2.4s;
+    }
+
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .ripple-seal-open {
+      opacity: 0.55;
+    }
+
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .env-flap:hover .ripple-seal-open {
+      opacity: 0.15;
+    }
+
+    /* 3. 翻开态：探出白纸上的主提示波纹（带极小中心圆点） */
+    .ripple-letter-peek {
+      left: 50%;
+      top: 22%;
+      width: 38px;
+      height: 38px;
+      z-index: 6;
+    }
+
+    .ripple-letter-peek::before,
+    .ripple-letter-peek::after {
+      border-color: rgba(142, 92, 68, 0.48);
+    }
+
+    .ripple-dot {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(159, 67, 56, 0.52);
+    }
+
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .ripple-letter-peek {
+      opacity: 0.92;
+    }
+
+    .envelope-stage[data-state="flap-open"]:not(.is-animating) .letter-slot.is-peeking:hover .ripple-letter-peek {
+      opacity: 0.2;
+    }
+
+    /* 4. 展开态：信纸底部中央的轻盈小圆环（不遮挡主体内容） */
+    .ripple-letter-open {
+      left: 50%;
+      top: 178%;
+      width: 30px;
+      height: 30px;
+      z-index: 6;
+    }
+
+    .ripple-letter-open::before,
+    .ripple-letter-open::after {
+      border-color: rgba(128, 102, 82, 0.42);
+    }
+
+    .ripple-letter-open .ripple-dot {
+      width: 5px;
+      height: 5px;
+      background: rgba(128, 102, 82, 0.46);
+    }
+
+    .envelope-stage[data-state="letter-open"]:not(.is-animating) .ripple-letter-open {
+      opacity: 0.68;
+    }
+
+    .envelope-stage[data-state="letter-open"]:not(.is-animating) .letter-slot.is-presented:hover .ripple-letter-open {
+      opacity: 0.22;
+    }
+
+    /* 减少动态效果偏好支持 */
+    @media (prefers-reduced-motion: reduce) {
+      .envelope-stage,
+      .env-shadow,
+      .focus-scrim,
+      .letter-slot,
+      .panel-top,
+      .panel-bottom,
+      .env-flap,
+      .packet-shadow,
+      .ripple-cue {
+        transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
+      }
+
+      .ripple-cue::before,
+      .ripple-cue::after {
+        animation: none !important;
+        opacity: 0.36;
+        transform: scale(1.08);
+      }
+    }
+
+    /* 手机端微调 */
+    @media (max-width: 480px) {
+      .scene {
+        padding: 58px 12px 44px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="page-header">
+    <h1>一封来信</h1>
+  </header>
+
+  <main id="scene" class="scene" aria-label="信封拆阅交互场景">
+    <!-- 信封三层 + 三折信纸舞台 -->
+    <div id="envelopeStage" class="envelope-stage" data-state="closed">
+      <div class="env-shadow env-layer-move" aria-hidden="true"></div>
+
+      <!-- 图层 1：信封底层 -->
+      <div id="envBack" class="env-back env-layer-move" aria-hidden="true"></div>
+
+      <!-- 信纸置顶展示时的景深遮罩（z-index: 45，位于信封之上、展开信纸之下） -->
+      <div class="focus-scrim" aria-hidden="true"></div>
+
+      <!-- 图层 2：三折叠信纸（位于底层与口袋层之间，展开后提升至最上层） -->
+      <div id="letterSlot" class="letter-slot">
+        <div
+          id="letterPacket"
+          class="letter-packet"
+          role="button"
+          tabindex="-1"
+          aria-label="三折叠信纸，点击展开"
+          aria-expanded="false"
+        >
+          <div class="packet-shadow" aria-hidden="true"></div>
+
+          <!-- 上折页：向上展开，显示信纸上部 1/3 -->
+          <div class="panel panel-top" aria-hidden="true">
+            <div class="face face-front"></div>
+            <div class="face face-back"></div>
+          </div>
+
+          <!-- 中折页：锚点折页，显示信纸中部 1/3 -->
+          <div class="panel panel-mid" aria-hidden="true">
+            <div class="face face-front"></div>
+            <div class="face face-back"></div>
+          </div>
+
+          <!-- 下折页：向下展开，显示信纸下部 1/3 -->
+          <div class="panel panel-bottom" aria-hidden="true">
+            <div class="face face-front"></div>
+            <div class="face face-back"></div>
+          </div>
+        </div>
+
+        <!-- 隐晦波纹提示：翻开信封后探出的信纸点击点位 -->
+        <span class="ripple-cue ripple-letter-peek" aria-hidden="true"><span class="ripple-dot"></span></span>
+        <!-- 隐晦波纹提示：信纸展开后底部中央点击收起圆环 -->
+        <span class="ripple-cue ripple-letter-open" aria-hidden="true"><span class="ripple-dot"></span></span>
+      </div>
+
+      <!-- 图层 3：信封口袋层（左、右、下折翼组成的信封前袋） -->
+      <div id="envPocket" class="env-pocket env-layer-move" aria-hidden="true">
+        <svg viewBox="0 0 420 273" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="pocketLeft" x1="0%" y1="0%" x2="100%" y2="50%">
+              <stop offset="0%" stop-color="#f3ebde" />
+              <stop offset="100%" stop-color="#e8dcc8" />
+            </linearGradient>
+            <linearGradient id="pocketRight" x1="100%" y1="0%" x2="0%" y2="50%">
+              <stop offset="0%" stop-color="#f1e8da" />
+              <stop offset="100%" stop-color="#e5d8c2" />
+            </linearGradient>
+            <linearGradient id="pocketBottom" x1="50%" y1="0%" x2="50%" y2="100%">
+              <stop offset="0%" stop-color="#f7f0e4" />
+              <stop offset="55%" stop-color="#efe5d5" />
+              <stop offset="100%" stop-color="#e6d9c4" />
+            </linearGradient>
+            <filter id="foldShadow" x="-10%" y="-10%" width="120%" height="120%">
+              <feDropShadow dx="0" dy="-1.5" stdDeviation="2.5" flood-color="#5c462c" flood-opacity="0.14" />
+            </filter>
+          </defs>
+
+          <!-- 左右两侧折翼 -->
+          <polygon points="0,0 218,146 0,273" fill="url(#pocketLeft)" />
+          <polygon points="420,0 202,146 420,273" fill="url(#pocketRight)" />
+
+          <!-- 左右折痕细边 -->
+          <line x1="0" y1="0" x2="210" y2="142" stroke="#cbb89e" stroke-opacity="0.55" stroke-width="1" />
+          <line x1="420" y1="0" x2="210" y2="142" stroke="#cbb89e" stroke-opacity="0.55" stroke-width="1" />
+
+          <!-- 底部梯形前片，形成口袋层次 -->
+          <polygon
+            points="0,273 166,136 254,136 420,273"
+            fill="url(#pocketBottom)"
+            filter="url(#foldShadow)"
+          />
+          <!-- 顶部微弱高光边 -->
+          <polyline
+            points="0,273 166,136 254,136 420,273"
+            fill="none"
+            stroke="#fffaf2"
+            stroke-opacity="0.72"
+            stroke-width="1.2"
+          />
+          <!-- 外框轻描边 -->
+          <path
+            d="M 0.5 0 L 0.5 272.5 L 419.5 272.5 L 419.5 0"
+            fill="none"
+            stroke="#a88e6d"
+            stroke-opacity="0.28"
+            stroke-width="1"
+          />
+        </svg>
+      </div>
+
+      <!-- 图层 4：信封上盖层（可点击开合） -->
+      <div id="envFlapWrap" class="env-flap-wrap env-layer-move">
+        <div
+          id="envFlap"
+          class="env-flap"
+          role="button"
+          tabindex="0"
+          aria-label="信封上盖，点击打开信封"
+          aria-expanded="false"
+        >
+          <!-- 上盖外表面（闭合时可见，顶点朝下，带火漆印章） -->
+          <div class="flap-face flap-outer">
+            <div class="flap-outer-triangle">
+              <svg viewBox="0 0 420 164" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="flapOuterGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+                    <stop offset="0%" stop-color="#f7f0e5" />
+                    <stop offset="68%" stop-color="#efe4d3" />
+                    <stop offset="100%" stop-color="#e5d7c1" />
+                  </linearGradient>
+                </defs>
+                <polygon points="0,0 420,0 210,164" fill="url(#flapOuterGrad)" />
+                <polyline points="0,0 210,163 420,0" fill="none" stroke="#b9a182" stroke-opacity="0.45" stroke-width="1.3" />
+                <line x1="0" y1="0.8" x2="420" y2="0.8" stroke="#fffbf4" stroke-opacity="0.8" stroke-width="1.5" />
+              </svg>
+            </div>
+
+            <!-- 隐晦波纹提示：闭合态火漆印章 -->
+            <span class="ripple-cue ripple-seal-closed" aria-hidden="true"></span>
+
+            <!-- 哑光火漆印章（闭合态在下方顶点） -->
+            <div class="wax-seal" aria-hidden="true">
+              <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <radialGradient id="sealBody" cx="34%" cy="30%" r="68%">
+                    <stop offset="0%" stop-color="#c36054" />
+                    <stop offset="56%" stop-color="#9e4237" />
+                    <stop offset="100%" stop-color="#762b23" />
+                  </radialGradient>
+                  <radialGradient id="sealInner" cx="42%" cy="38%" r="60%">
+                    <stop offset="0%" stop-color="#8b352b" />
+                    <stop offset="100%" stop-color="#a8493e" />
+                  </radialGradient>
+                </defs>
+                <!-- 略微不规则的手工火漆外缘 -->
+                <path
+                  d="M32 4 C40 3.5 47 6.5 52.5 11.5 C57.5 16 60.5 23 60 31.5 C59.8 40 57.5 47.5 51.5 53 C46 58 39 60.2 31.5 60 C23.5 60.2 16 57.5 10.8 52 C5.8 46.8 3.6 39.5 4 31.5 C4.2 23.5 7 16.2 12.2 11 C17.5 6 24.5 4.2 32 4 Z"
+                  fill="url(#sealBody)"
+                />
+                <!-- 内压凹环 -->
+                <circle cx="32" cy="32" r="20.5" fill="url(#sealInner)" stroke="#cb7267" stroke-opacity="0.45" stroke-width="1" />
+                <circle cx="32" cy="32" r="17.5" fill="none" stroke="#64221b" stroke-opacity="0.45" stroke-width="0.9" />
+                <!-- 极简植物浮雕纹样 -->
+                <g fill="none" stroke="#e4a99f" stroke-opacity="0.78" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M32 42 C32 34 32 28 32 22" />
+                  <path d="M32 35 C27 33 25 29 26 26 C29 27 31 30 32 35 Z" />
+                  <path d="M32 33 C37 31 39 27 38 24 C35 25 33 28 32 33 Z" />
+                  <path d="M32 26 C29.5 24 29 21 32 19 C35 21 34.5 24 32 26 Z" />
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <!-- 上盖内表面（翻开后可见：顶点与火漆均朝向页面上方，底边贴合信封顶部横线） -->
+          <div class="flap-face flap-inner">
+            <div class="flap-inner-triangle">
+              <svg viewBox="0 0 420 164" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="flapInnerGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+                    <stop offset="0%" stop-color="#f4ebdd" />
+                    <stop offset="68%" stop-color="#eadfce" />
+                    <stop offset="100%" stop-color="#dfd2be" />
+                  </linearGradient>
+                </defs>
+                <polygon points="0,164 420,164 210,0" fill="url(#flapInnerGrad)" />
+                <polyline points="0,164 210,1 420,164" fill="none" stroke="#b9a182" stroke-opacity="0.48" stroke-width="1.3" />
+                <line x1="0" y1="163.2" x2="420" y2="163.2" stroke="#b89f80" stroke-opacity="0.42" stroke-width="1.2" />
+              </svg>
+            </div>
+
+            <!-- 隐晦波纹提示：翻开态火漆印章（提示可再次点击合上信封） -->
+            <span class="ripple-cue ripple-seal-open" aria-hidden="true"></span>
+
+            <!-- 哑光火漆印章（翻开态随顶点朝向页面上方） -->
+            <div class="wax-seal wax-seal-open" aria-hidden="true">
+              <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <radialGradient id="sealBodyOpen" cx="34%" cy="30%" r="68%">
+                    <stop offset="0%" stop-color="#c36054" />
+                    <stop offset="56%" stop-color="#9e4237" />
+                    <stop offset="100%" stop-color="#762b23" />
+                  </radialGradient>
+                  <radialGradient id="sealInnerOpen" cx="42%" cy="38%" r="60%">
+                    <stop offset="0%" stop-color="#8b352b" />
+                    <stop offset="100%" stop-color="#a8493e" />
+                  </radialGradient>
+                </defs>
+                <path
+                  d="M32 4 C40 3.5 47 6.5 52.5 11.5 C57.5 16 60.5 23 60 31.5 C59.8 40 57.5 47.5 51.5 53 C46 58 39 60.2 31.5 60 C23.5 60.2 16 57.5 10.8 52 C5.8 46.8 3.6 39.5 4 31.5 C4.2 23.5 7 16.2 12.2 11 C17.5 6 24.5 4.2 32 4 Z"
+                  fill="url(#sealBodyOpen)"
+                />
+                <circle cx="32" cy="32" r="20.5" fill="url(#sealInnerOpen)" stroke="#cb7267" stroke-opacity="0.45" stroke-width="1" />
+                <circle cx="32" cy="32" r="17.5" fill="none" stroke="#64221b" stroke-opacity="0.45" stroke-width="0.9" />
+                <g fill="none" stroke="#e4a99f" stroke-opacity="0.78" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M32 42 C32 34 32 28 32 22" />
+                  <path d="M32 35 C27 33 25 29 26 26 C29 27 31 30 32 35 Z" />
+                  <path d="M32 33 C37 31 39 27 38 24 C35 25 33 28 32 33 Z" />
+                  <path d="M32 26 C29.5 24 29 21 32 19 C35 21 34.5 24 32 26 Z" />
+                </g>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    /**
+     * ============================================================
+     * 信纸图片替换配置
+     * ------------------------------------------------------------
+     * 后续收到你的信纸图片后，只需要把图片路径填入 imageSrc
+     * （例如 "./letter.png" 或 "./images/letter.jpg"）。
+     * 单张竖版图片会自动无缝切分到「上 / 中 / 下」三块折页上。
+     * 如有需要，可按图片真实宽高比调整 panelRatio = (总高 / 3) / 总宽。
+     * ============================================================
+     */
+    const LETTER_CONFIG = {
+      imageSrc: "",       // 留空时默认展示纯白棉纸
+      panelRatio: 0.45,   // 默认单页高宽比，三页展开总高宽比为 1.35
+    };
+
+    (function initLetterApp() {
+      const root = document.documentElement;
+      const scene = document.getElementById("scene");
+      const stage = document.getElementById("envelopeStage");
+      const flapWrap = document.getElementById("envFlapWrap");
+      const flap = document.getElementById("envFlap");
+      const letterSlot = document.getElementById("letterSlot");
+      const letterPacket = document.getElementById("letterPacket");
+
+      // 应用信纸图片（若已配置）
+      if (LETTER_CONFIG.imageSrc) {
+        root.style.setProperty("--letter-img", `url("${LETTER_CONFIG.imageSrc}")`);
+        letterPacket.classList.add("has-letter-image");
+      }
+      if (Number.isFinite(LETTER_CONFIG.panelRatio) && LETTER_CONFIG.panelRatio > 0) {
+        root.style.setProperty("--panel-h", `calc(var(--letter-w) * ${LETTER_CONFIG.panelRatio})`);
+      }
+
+      // 动态微调展开信纸时的缩放比例，适配不同屏幕高度
+      function updatePresentOffset() {
+        const letterW = letterSlot.offsetWidth;
+        const panelH = letterW * LETTER_CONFIG.panelRatio;
+        const unfoldedH = panelH * 3;
+        const maxH = window.innerHeight - 116;
+        if (unfoldedH > maxH && maxH > 200) {
+          const fitScale = Math.max(0.70, Math.min(1.02, maxH / unfoldedH));
+          root.style.setProperty("--present-dy", "0px");
+          letterSlot.style.setProperty("--fit-scale", fitScale.toFixed(3));
+        } else {
+          root.style.setProperty("--present-dy", "0px");
+          letterSlot.style.setProperty("--fit-scale", "1.02");
+        }
+      }
+
+      // 状态机：closed -> flap-open -> letter-open -> flap-open -> closed
+      const STATES = {
+        CLOSED: "closed",
+        FLAP_OPEN: "flap-open",
+        LETTER_OPEN: "letter-open",
+      };
+
+      let state = STATES.CLOSED;
+      let animating = false;
+      const timers = [];
+
+      function clearTimers() {
+        while (timers.length) {
+          clearTimeout(timers.pop());
+        }
+      }
+
+      function schedule(fn, ms) {
+        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const id = setTimeout(fn, reduced ? 0 : ms);
+        timers.push(id);
+        return id;
+      }
+
+      function setAnimating(flag) {
+        animating = flag;
+        stage.classList.toggle("is-animating", flag);
+      }
+
+      function syncAria() {
+        stage.dataset.state = state;
+
+        const isFlapOpen = state !== STATES.CLOSED;
+        flap.setAttribute("aria-expanded", String(isFlapOpen));
+        flap.setAttribute(
+          "aria-label",
+          state === STATES.CLOSED
+            ? "信封上盖，点击打开信封"
+            : state === STATES.FLAP_OPEN
+              ? "信封上盖，点击合上信封"
+              : "信封上盖"
+        );
+        flap.tabIndex = state === STATES.LETTER_OPEN ? -1 : 0;
+
+        const isLetterOpen = state === STATES.LETTER_OPEN;
+        letterPacket.setAttribute("aria-expanded", String(isLetterOpen));
+        letterPacket.setAttribute(
+          "aria-label",
+          state === STATES.LETTER_OPEN
+            ? "已展开的信纸，点击折回并放回信封"
+            : "三折叠信纸，点击抽出并展开"
+        );
+        letterPacket.tabIndex = state === STATES.CLOSED ? -1 : 0;
+      }
+
+      // 1. 绕信封顶部横线平滑向上翻开上盖，信纸随后从底层和口袋层之间轻轻探出
+      function openFlap() {
+        if (animating || state !== STATES.CLOSED) return;
+        setAnimating(true);
+        clearTimers();
+
+        // 强制触发一次帧对齐，确保从当前倾角（如悬浮 12°）顺滑启动向上翻开动画
+        requestAnimationFrame(() => {
+          flap.classList.add("is-open");
+
+          // 上盖翻过 90°（约 340ms）时切到信封后层，避免遮挡抽出的信纸
+          schedule(() => {
+            flapWrap.classList.add("is-behind");
+          }, 340);
+
+          // 翻盖临近舒展到位时，三折信纸在底层与口袋层之间柔和上浮露出
+          schedule(() => {
+            letterSlot.classList.add("is-peeking");
+          }, 420);
+
+          schedule(() => {
+            state = STATES.FLAP_OPEN;
+            setAnimating(false);
+            syncAria();
+          }, 1000);
+        });
+      }
+
+      // 2. 信纸先柔和沉回封内，上盖随即绕顶线顺滑翻下合拢
+      function closeFlap() {
+        if (animating || state !== STATES.FLAP_OPEN) return;
+        setAnimating(true);
+        clearTimers();
+
+        letterSlot.classList.remove("is-peeking");
+
+        schedule(() => {
+          flap.classList.remove("is-open");
+        }, 200);
+
+        // 上盖翻过 90°（200 + 340 = 540ms）后回到前层盖住信封口
+        schedule(() => {
+          flapWrap.classList.remove("is-behind");
+        }, 540);
+
+        schedule(() => {
+          state = STATES.CLOSED;
+          setAnimating(false);
+          syncAria();
+        }, 960);
+      }
+
+      // 3. 抽出信纸 → 提升至最上层 → 向上下两边展开三折
+      function openLetter() {
+        if (animating || state !== STATES.FLAP_OPEN) return;
+        setAnimating(true);
+        clearTimers();
+        updatePresentOffset();
+
+        // Phase 1: 保持折起状态，夹在底层与口袋层之间直向上抽出信封口
+        letterSlot.classList.remove("is-peeking");
+        letterSlot.classList.add("is-pulled");
+
+        // Phase 2: 完全离开口袋上沿后，切换至最上层并移回视觉中心 + 景深淡化背景
+        schedule(() => {
+          letterSlot.classList.add("is-top");
+          letterSlot.classList.remove("is-pulled");
+          letterSlot.classList.add("is-presented");
+          scene.classList.add("is-letter-focus");
+        }, 520);
+
+        // Phase 3: 上折页向上、下折页向下同步舒展开
+        schedule(() => {
+          letterPacket.classList.add("is-unfolded");
+        }, 640);
+
+        schedule(() => {
+          state = STATES.LETTER_OPEN;
+          setAnimating(false);
+          syncAria();
+        }, 1420);
+      }
+
+      // 4. 折回信纸 → 移回信封口上方 → 落回底层和口袋层之间 → 滑入信封
+      function closeLetter() {
+        if (animating || state !== STATES.LETTER_OPEN) return;
+        setAnimating(true);
+        clearTimers();
+
+        // Phase 1: 在最上层先将上下两折页合拢成三折小信纸
+        letterPacket.classList.remove("is-unfolded");
+
+        // Phase 2: 折好后移回信封口袋口正上方（仍位于最上层，避免穿模）并恢复信封景深
+        schedule(() => {
+          letterSlot.classList.remove("is-presented");
+          letterSlot.classList.add("is-pulled");
+          scene.classList.remove("is-letter-focus");
+        }, 680);
+
+        // Phase 3: 此时信纸完全高于口袋上沿，降回底层与口袋层之间后顺滑插回信封内
+        schedule(() => {
+          letterSlot.classList.remove("is-top");
+          letterSlot.classList.remove("is-pulled");
+          letterSlot.classList.add("is-peeking");
+        }, 1200);
+
+        schedule(() => {
+          state = STATES.FLAP_OPEN;
+          setAnimating(false);
+          syncAria();
+        }, 1740);
+      }
+
+      // 点击与键盘交互
+      flap.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state === STATES.CLOSED) {
+          openFlap();
+        } else if (state === STATES.FLAP_OPEN) {
+          closeFlap();
+        }
+      });
+
+      flap.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          flap.click();
+        }
+      });
+
+      letterPacket.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state === STATES.FLAP_OPEN) {
+          openLetter();
+        } else if (state === STATES.LETTER_OPEN) {
+          closeLetter();
+        }
+      });
+
+      letterPacket.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          letterPacket.click();
+        }
+      });
+
+      // 支持 Esc 快捷折回信纸
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && state === STATES.LETTER_OPEN) {
+          closeLetter();
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        if (state === STATES.LETTER_OPEN) {
+          updatePresentOffset();
+        }
+      });
+
+      syncAria();
+    })();
+  </script>
+</body>
+</html>
